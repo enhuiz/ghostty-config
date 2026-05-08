@@ -1,0 +1,16 @@
+font-size = 22
+theme = Ayu Light
+keybind = global:f12=toggle_visibility
+window-width = 240
+window-height = 60
+
+# Cursor
+cursor-style = block
+cursor-style-blink = false
+shell-integration-features = no-cursor
+
+# Disable bold
+bold-is-bright = false
+font-style-bold = false
+font-style-bold-italic = false
+font-family = "UbuntuMono Nerd Font Mono"
