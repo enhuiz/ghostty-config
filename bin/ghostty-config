@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Interactive Ghostty config menu."""
+
+import curses
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "ghostty" / "config"
+GHOSTTY = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+TRANSPARENCY_PRESETS = [
+    ("1.00", "opaque"),
+    ("0.96", "subtle"),
+    ("0.92", "balanced"),
+    ("0.88", "clear"),
+    ("0.82", "glass"),
+    ("0.75", "very transparent"),
+]
+
+
+def ghostty_binary() -> str:
+    ghostty = GHOSTTY if Path(GHOSTTY).exists() else shutil.which("ghostty")
+    if not ghostty:
+        sys.exit("ghostty binary not found")
+    return ghostty
+
+
+def list_fonts() -> list[str]:
+    out = subprocess.run([ghostty_binary(), "+list-fonts"], capture_output=True, text=True, check=True).stdout
+    families = [ln for ln in out.splitlines() if ln and not ln.startswith((" ", "\t"))]
+    seen, result = set(), []
+    for family in families:
+        if family not in seen:
+            seen.add(family)
+            result.append(family)
+    return sorted(result, key=str.lower)
+
+
+def list_themes() -> list[str]:
+    out = subprocess.run([ghostty_binary(), "+list-themes"], capture_output=True, text=True, check=True).stdout
+    seen, result = set(), []
+    for line in out.splitlines():
+        theme = line.strip()
+        if not theme or theme.startswith("error:"):
+            continue
+        theme = re.sub(r"\s+\([^)]*\)$", "", theme)
+        if theme not in seen:
+            seen.add(theme)
+            result.append(theme)
+    return sorted(result, key=str.lower)
+
+
+def set_key(text: str, key: str, value: str) -> str:
+    line = f"{key} = {value}"
+    pattern = re.compile(rf"^\s*{re.escape(key)}\s*=.*$", re.MULTILINE)
+    if pattern.search(text):
+        return pattern.sub(line, text, count=1)
+    return (text.rstrip() + "\n" + line + "\n") if text else line + "\n"
+
+
+def update_key(key: str, value: str) -> bool:
+    text = CONFIG.read_text() if CONFIG.exists() else ""
+    new_text = set_key(text, key, value)
+    if new_text == text:
+        return False
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(new_text)
+    return True
+
+
+def update_transparency(opacity: str) -> bool:
+    text = CONFIG.read_text() if CONFIG.exists() else ""
+    new_text = set_key(text, "background-opacity", opacity)
+    blur = "false" if opacity == "1.00" else "true"
+    new_text = set_key(new_text, "background-blur", blur)
+    if new_text == text:
+        return False
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG.write_text(new_text)
+    return True
+
+
+def status(stdscr, message: str) -> None:
+    h, w = stdscr.getmaxyx()
+    stdscr.addnstr(h - 1, 0, message, w - 1, curses.A_DIM)
+
+
+def pick_list(stdscr, title: str, items: list[str]) -> str | None:
+    curses.curs_set(1)
+    query, idx, top = "", 0, 0
+
+    while True:
+        h, w = stdscr.getmaxyx()
+        ql = query.lower()
+        matches = [item for item in items if ql in item.lower()] if query else items
+        if idx >= len(matches):
+            idx = max(0, len(matches) - 1)
+        list_h = max(1, h - 3)
+        if idx < top:
+            top = idx
+        elif idx >= top + list_h:
+            top = idx - list_h + 1
+
+        stdscr.erase()
+        header = f"{title} ({len(matches)}/{len(items)})> {query}"
+        stdscr.addnstr(0, 0, header, w - 1, curses.A_BOLD)
+        for row, i in enumerate(range(top, min(top + list_h, len(matches)))):
+            attr = curses.A_REVERSE if i == idx else curses.A_NORMAL
+            stdscr.addnstr(row + 1, 0, matches[i], w - 1, attr)
+        status(stdscr, "Up/Down move  Enter select  Esc back  type to filter")
+        stdscr.move(0, min(len(header), w - 1))
+        stdscr.refresh()
+
+        c = stdscr.get_wch()
+        if c == "\x1b":
+            return None
+        if c in ("\n", "\r"):
+            return matches[idx] if matches else None
+        if c == curses.KEY_UP:
+            idx = max(0, idx - 1)
+        elif c == curses.KEY_DOWN:
+            idx = min(len(matches) - 1, idx + 1) if matches else 0
+        elif c == curses.KEY_PPAGE:
+            idx = max(0, idx - list_h)
+        elif c == curses.KEY_NPAGE:
+            idx = min(len(matches) - 1, idx + list_h) if matches else 0
+        elif c in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            query = query[:-1]
+            idx = 0
+        elif isinstance(c, str) and c.isprintable():
+            query += c
+            idx = 0
+
+
+def pick_transparency(stdscr) -> str | None:
+    curses.curs_set(0)
+    idx = 2
+
+    while True:
+        h, w = stdscr.getmaxyx()
+        stdscr.erase()
+        stdscr.addnstr(0, 0, "transparency", w - 1, curses.A_BOLD)
+        for row, (opacity, label) in enumerate(TRANSPARENCY_PRESETS, start=1):
+            marker = " " if opacity == "1.00" else "~"
+            text = f"{opacity}  {marker}  {label}"
+            attr = curses.A_REVERSE if row - 1 == idx else curses.A_NORMAL
+            stdscr.addnstr(row, 0, text, w - 1, attr)
+        status(stdscr, "Up/Down move  Enter select  Esc back")
+        stdscr.refresh()
+
+        c = stdscr.get_wch()
+        if c == "\x1b":
+            return None
+        if c in ("\n", "\r"):
+            return TRANSPARENCY_PRESETS[idx][0]
+        if c == curses.KEY_UP:
+            idx = max(0, idx - 1)
+        elif c == curses.KEY_DOWN:
+            idx = min(len(TRANSPARENCY_PRESETS) - 1, idx + 1)
+
+
+def menu(stdscr) -> tuple[set[str], list[str]]:
+    stdscr.keypad(True)
+    curses.curs_set(0)
+    options = ["Font", "Theme", "Transparency", "Quit"]
+    idx = 0
+    changed: set[str] = set()
+    messages: list[str] = []
+
+    while True:
+        h, w = stdscr.getmaxyx()
+        stdscr.erase()
+        stdscr.addnstr(0, 0, "Ghostty config", w - 1, curses.A_BOLD)
+        for row, option in enumerate(options, start=2):
+            attr = curses.A_REVERSE if row - 2 == idx else curses.A_NORMAL
+            stdscr.addnstr(row, 0, option, w - 1, attr)
+        if messages:
+            stdscr.addnstr(h - 3, 0, messages[-1], w - 1)
+        status(stdscr, "Up/Down move  Enter select  q quit")
+        stdscr.refresh()
+
+        c = stdscr.get_wch()
+        if c in ("q", "Q", "\x1b"):
+            return changed, messages
+        if c == curses.KEY_UP:
+            idx = max(0, idx - 1)
+        elif c == curses.KEY_DOWN:
+            idx = min(len(options) - 1, idx + 1)
+        elif c in ("\n", "\r"):
+            choice = options[idx]
+            if choice == "Quit":
+                return changed, messages
+            if choice == "Font":
+                stdscr.erase()
+                stdscr.addnstr(0, 0, "loading fonts...", w - 1)
+                stdscr.refresh()
+                picked = pick_list(stdscr, "font", list_fonts())
+                if picked:
+                    if update_key("font-family", f'"{picked}"'):
+                        changed.add("reload")
+                    messages.append(f'font-family = "{picked}"')
+            elif choice == "Theme":
+                stdscr.erase()
+                stdscr.addnstr(0, 0, "loading themes...", w - 1)
+                stdscr.refresh()
+                picked = pick_list(stdscr, "theme", list_themes())
+                if picked:
+                    if update_key("theme", picked):
+                        changed.add("reload")
+                    messages.append(f"theme = {picked}")
+            elif choice == "Transparency":
+                picked = pick_transparency(stdscr)
+                if picked:
+                    if update_transparency(picked):
+                        changed.add("restart")
+                    blur = "false" if picked == "1.00" else "true"
+                    messages.append(f"background-opacity = {picked}, background-blur = {blur}")
+
+
+def main():
+    changed, messages = curses.wrapper(menu)
+    if messages:
+        print("Changed:")
+        for message in messages:
+            print(f"- {message}")
+    else:
+        print("No changes.")
+
+    if "restart" in changed:
+        print("Restart Ghostty to apply transparency/blur on macOS.")
+        print("Use Cmd+Shift+, after restart for ordinary config reloads.")
+    elif "reload" in changed:
+        print("Press Cmd+Shift+, in Ghostty to reload the config.")
+
+
+if __name__ == "__main__":
+    main()

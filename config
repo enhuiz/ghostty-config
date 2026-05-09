@@ -1,8 +1,13 @@
 font-size = 22
 theme = Ayu Light
 keybind = global:f12=toggle_visibility
+keybind = super+shift+o=toggle_background_opacity
 window-width = 240
 window-height = 60
+
+# Background
+background-opacity = 0.75
+background-blur = true
 
 # Cursor
 cursor-style = block

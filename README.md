@@ -1,5 +1,5 @@
 # ghostty-config
 
-Ghostty config and a small font picker.
+Ghostty config and an interactive config picker.
 
-`bin/ghostty-font` — pick a font interactively, writes `font-family` into `config`.
+`bin/ghostty-config` — interactive menu for font, theme, and transparency.
